@@ -137,3 +137,38 @@ it('al reabrir recupera Estiraje, Pasador y títulos de la base, aunque el TBL s
   expect(JSON.parse(options.body)).toMatchObject({ version: '42', estiraje: '', pasador: 'No' });
   expect(JSON.parse(options.body)).not.toHaveProperty('tbl');
 });
+
+it('resalta todas las filas de un huso duplicado y bloquea únicamente la importación nueva', async () => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  wrapper = mount(Uster, { global: { directives: { tippy: () => {} } } });
+  wrapper.vm.selectedTestnr = '00001';
+  const ids = ['82', '84', '86', '88', '90', '92', '94', '96', '98', '090'];
+  wrapper.vm.tblData = ids.map((NO, i) => ({ TESTNR: '00001', SEQNO: i + 1, NO, 'U%_%': 8.5 }));
+  await wrapper.vm.$nextTick();
+
+  const rows = wrapper.findAll('.tbl-import-table tbody tr');
+  expect(rows).toHaveLength(10);
+  expect(rows.map((row, i) => row.attributes('data-duplicate-spindle') === 'true' ? i + 1 : null).filter(Boolean)).toEqual([5, 10]);
+  expect(wrapper.findAll('.uster-duplicate-number')).toHaveLength(2);
+  const warning = wrapper.get('[data-testid="uster-duplicate-warning"]').text();
+  expect(warning).toContain('10 mediciones detectadas');
+  expect(warning).toContain('Huso 90: 2 mediciones en las filas 5, 10');
+  expect(warning).toContain('Importación bloqueada');
+  expect(wrapper.vm.canSave).toBe(false);
+  fetchMock.mockClear();
+  await wrapper.vm.saveCurrentTest();
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  wrapper.vm.savedPar = { TESTNR: '00001' };
+  await wrapper.vm.$nextTick();
+  expect(wrapper.vm.canSave).toBeTruthy();
+  expect(wrapper.get('[data-testid="uster-duplicate-warning"]').text()).not.toContain('Importación bloqueada');
+
+  wrapper.vm.savedPar = null;
+  wrapper.vm.tblData[9].NO = '100';
+  await wrapper.vm.$nextTick();
+  expect(wrapper.find('[data-testid="uster-duplicate-warning"]').exists()).toBe(false);
+  expect(wrapper.findAll('[data-duplicate-spindle]')).toHaveLength(0);
+  expect(wrapper.vm.canSave).toBeTruthy();
+});
