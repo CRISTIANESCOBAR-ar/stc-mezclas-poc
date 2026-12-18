@@ -384,7 +384,7 @@
 
           <div class="flex gap-2 uster-summary-actions">
             <button ref="saveButton" v-if="selectedTestnr" @click="saveCurrentTest" :disabled="isSaving || !canSave"
-              v-tippy="{ content: 'Guardar ensayo seleccionado', theme: 'light', placement: 'bottom' }"
+              v-tippy="{ content: duplicateImportBlocked ? 'Importación bloqueada: revisá los husos duplicados en la tabla .TBL' : 'Guardar ensayo seleccionado', theme: 'light', placement: 'bottom' }"
               @keydown.up.prevent="focusLastTitulo"
               class="inline-flex items-center gap-2 px-3 py-1 border border-slate-200 bg-white text-slate-700 rounded-md text-sm font-medium hover:bg-slate-50 transition-colors duration-150 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-blue-400 focus:ring-offset-2 shadow-sm hover:shadow-md">
               <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
@@ -415,7 +415,23 @@
           <span class="text-sm font-medium">Detalle de mediciones .TBL</span>
           <p class="text-sm font-medium">Selecciona un ensayo para ver aquí sus mediciones.</p>
         </div>
-        <div v-else class="_minimal-scroll" style="overflow-x:auto;">
+        <div v-else>
+          <div v-if="duplicateSpindles.length" role="alert" data-testid="uster-duplicate-warning"
+            class="mx-2 mt-2 rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+            <p class="flex items-center gap-2 font-semibold">
+              <ExclamationTriangleIcon class="h-5 w-5 shrink-0" aria-hidden="true" />
+              Identificación de husos duplicada · {{ currentTblRows.length }} mediciones detectadas
+            </p>
+            <ul class="mt-1 ml-7 list-disc">
+              <li v-for="group in duplicateSpindles" :key="group.number">
+                Huso {{ group.number }}: {{ group.rows.length }} mediciones en las filas {{ group.rows.join(', ') }} de la tabla .TBL.
+              </li>
+            </ul>
+            <p class="mt-1 ml-7">
+              {{ savedPar ? 'El ensayo ya está guardado; verificá la identificación original.' : 'Importación bloqueada por identificación repetida. Verificá la numeración en el equipo, corregí el origen si corresponde y actualizá la carpeta antes de importar.' }}
+            </p>
+          </div>
+          <div class="_minimal-scroll" style="overflow-x:auto;">
           <table class="w-full text-sm border-collapse tbl-import-table compact-table"
             :style="{ minWidth: tblMinWidth + 'px', tableLayout: 'fixed' }">
             <colgroup>
@@ -431,13 +447,20 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(r, idx) in tblData" :key="idx" class="hover:bg-blue-50/30 transition-colors duration-150">
+              <tr v-for="(r, idx) in tblData" :key="idx" class="transition-colors duration-150"
+                :class="duplicateRows.has(idx + 1) ? 'uster-duplicate-row' : 'hover:bg-blue-50/30'"
+                :data-duplicate-spindle="duplicateRows.has(idx + 1) ? 'true' : undefined"
+                :title="duplicateRows.get(idx + 1)">
                 <td class="px-3 py-2 border-b border-slate-200 text-xs text-center">{{ idx + 1 }}</td>
                 <td v-for="c in tblColumns" :key="c"
-                  class="px-3 py-2 border-b border-slate-200 font-mono text-xs text-center text-slate-700">{{ r[c] }}</td>
+                  class="px-3 py-2 border-b border-slate-200 font-mono text-xs text-center text-slate-700"
+                  :class="{ 'uster-duplicate-number': c === 'NO' && duplicateRows.has(idx + 1) }">
+                  <span v-if="c === 'NO' && duplicateRows.has(idx + 1)" class="sr-only">Huso duplicado: </span>{{ r[c] }}
+                </td>
               </tr>
             </tbody>
           </table>
+          </div>
         </div>
       </div>
       </section>
@@ -1481,9 +1504,29 @@ const currentTblRows = computed(() => {
   return tblData.value.filter(r => String(r['TESTNR'] || '') === String(selectedTestnr.value))
 })
 
-// whether we can save: need a selected TESTNR and at least one row or a parsed .PAR preview
+// A repeated spindle is an identification conflict, not a missing measurement.
+const duplicateSpindles = computed(() => {
+  const groups = new Map()
+  if (!selectedTestnr.value) return []
+  tblData.value.forEach((row, index) => {
+    if (String(row.TESTNR || '') !== String(selectedTestnr.value)) return
+    const raw = String(row.NO ?? '').trim()
+    if (!/^\d+$/.test(raw)) return
+    const number = Number(raw)
+    if (!Number.isSafeInteger(number) || number <= 0) return
+    if (!groups.has(number)) groups.set(number, [])
+    groups.get(number).push(index + 1)
+  })
+  return Array.from(groups, ([number, rows]) => ({ number, rows })).filter(group => group.rows.length > 1)
+})
+const duplicateRows = computed(() => new Map(duplicateSpindles.value.flatMap(group =>
+  group.rows.map(row => [row, `Huso ${group.number} duplicado en filas ${group.rows.join(', ')}`])
+)))
+const duplicateImportBlocked = computed(() => !savedPar.value && duplicateSpindles.value.length > 0)
+
+// Only block new imports: manually editing an already saved assay does not replace spindle identities.
 const canSave = computed(() => {
-  return (!isLoadingSaved.value && !savedLoadError.value && selectedTestnr.value && (currentTblRows.value.length > 0 || fileText.value))
+  return (!isLoadingSaved.value && !savedLoadError.value && !duplicateImportBlocked.value && selectedTestnr.value && (currentTblRows.value.length > 0 || fileText.value))
 })
 const isSaving = ref(false)
 const isDeleting = ref(false)
@@ -2500,6 +2543,16 @@ table.text-xs td {
 }
 
 /* Make the imported-TBL table header sticky when its wrapper scrolls vertically. */
+.uster-component .tbl-import-table .uster-duplicate-row td {
+  background-color: #fef3c7;
+}
+.uster-component .tbl-import-table .uster-duplicate-row td.uster-duplicate-number {
+  background-color: #fee2e2;
+  color: #991b1b;
+  font-weight: 700;
+  box-shadow: inset 0 0 0 2px #dc2626;
+}
+
 .tbl-import-table thead th {
   position: sticky;
   top: 0;
